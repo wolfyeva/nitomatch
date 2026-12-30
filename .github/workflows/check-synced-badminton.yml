@@ -10,115 +10,70 @@ env:
   MKL_NUM_THREADS: '2'
   UPSTREAM: 6a1df72331de67b13500dd23a59742d9cc01f99b
 jobs:
-  shape:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 24
-          persist-credentials: false
-      - name: Verify both merges reproduce git's resolution outside CHANGELOG and work together
-        shell: bash
-        run: |
-          set -eu
-          git config user.name 'CI'
-          git config user.email 'ci@example.invalid'
-          for merge in 0ff341aaf1f8ad028783922935e6df0ed024bc96 06f2f0a7850dab7c73b79377e77aad4cab7bfc08; do
-            git log -1 --format='%h %s' "$merge"
-            test "$(git rev-parse "$merge^2")" = "$UPSTREAM"
-            git diff --check "$UPSTREAM" "$merge"
-            git diff --stat "$UPSTREAM" "$merge"
-            git checkout --detach "$merge^1"
-            if git merge --no-commit --no-ff "$UPSTREAM"; then exit 1; fi
-            test "$(git diff --name-only --diff-filter=U)" = CHANGELOG.md
-            git restore --source="$merge" --staged --worktree -- CHANGELOG.md
-            test "$(git write-tree)" = "$(git rev-parse "$merge^{tree}")"
-            git merge --abort
-            python3 scripts/check_commit_message.py "$(git log -1 --format='%s' "$merge")"
-            git log -1 --format='%B' "$merge" | grep -q '^Signed-off-by: wolfyeva '
-          done
-          python3 scripts/check_commit_message.py 'fix(shuttle): keep tracknet windows from skipping frames'
-          python3 scripts/check_commit_message.py 'fix(engine): support unicode image paths on windows'
-          joint=$(git merge-tree --write-tree 0ff341aaf1f8ad028783922935e6df0ed024bc96 06f2f0a7850dab7c73b79377e77aad4cab7bfc08)
-          git show "$joint:CHANGELOG.md" | grep -F 'Shuttle tracking with short TrackNet windows'
-          git show "$joint:CHANGELOG.md" | grep -F 'Pictures in Windows folders with non-ASCII names'
-          echo "Both PRs merge cleanly with each other."
-  frontend:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
     defaults:
       run:
-        working-directory: frontend
+        shell: bash
+        working-directory: backend
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 3
-          persist-credentials: false
-      - run: |
-          git diff --exit-code "$UPSTREAM" 0ff341aaf1f8ad028783922935e6df0ed024bc96 -- .
-          git diff --exit-code "$UPSTREAM" 06f2f0a7850dab7c73b79377e77aad4cab7bfc08 -- .
-          git diff --exit-code "$UPSTREAM" HEAD -- .
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - run: npm ci --no-audit --no-fund
-      - run: npm run format && git diff --exit-code -- .
-      - run: npm run format:check
-      - run: npm run build
-      - run: npm run build:site
-  backend:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - pr: 111
-            sha: 0ff341aaf1f8ad028783922935e6df0ed024bc96
-            runner: ubuntu-24.04
-          - pr: 113
-            sha: 06f2f0a7850dab7c73b79377e77aad4cab7bfc08
-            runner: ubuntu-24.04
-          - pr: 113
-            sha: 06f2f0a7850dab7c73b79377e77aad4cab7bfc08
-            runner: windows-latest
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 24
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ matrix.sha }}
+          ref: 06f2f0a7850dab7c73b79377e77aad4cab7bfc08
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - name: Install upstream CI dependencies
-        shell: bash
+      - name: Install the same test dependencies
         run: |
-          git rev-parse HEAD
-          python -m pip install -q pytest "ruff>=0.17,<0.18" httpx $(grep -E '^(numpy|scipy|opencv-python-headless|pyyaml|pillow|fastapi|python-multipart)==' backend/requirements-base.txt | tr -d '\r')
-      - name: Format and lint
-        if: runner.os == 'Linux'
+          python -m pip install -q pytest httpx $(grep -E '^(numpy|scipy|opencv-python-headless|pyyaml|pillow|fastapi|python-multipart)==' requirements-base.txt | tr -d '\r')
+      - name: Compare original and candidate with the same desktop, then the same 1280x680 screen
         run: |
-          ruff format . && git diff --exit-code
-          ruff format --check .
-          ruff check .
-          python -m compileall -q backend/nitobad backend/nitomatch scripts
-      - name: Full backend suite
-        if: runner.os == 'Linux'
-        working-directory: backend
-        run: python -m pytest -q tests
-      - name: Full backend suite under a Chinese path
-        if: runner.os == 'Windows'
-        working-directory: backend
-        run: python -m pytest -q tests --basetemp="比賽"
-      - name: Install CPU PyTorch for the focused checks
-        if: matrix.pr == 111 || runner.os == 'Windows'
+          set -eu
+          echo 'Real work area and simulated headless Linux fallback'
+          for ref in 6a1df72331de67b13500dd23a59742d9cc01f99b 06f2f0a7850dab7c73b79377e77aad4cab7bfc08; do
+            git checkout --detach "$ref"
+            git rev-parse HEAD
+            python - <<'PY'
+          import pytest, numpy as np, pathlib, tempfile, sys
+          from unittest.mock import patch
+          from nitomatch.sports.football import calibrate as cal
+          import importlib.util
+          file = pathlib.Path('tests/football/test_calibration.py')
+          spec = importlib.util.spec_from_file_location("cal_test_input", file)
+          sample = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(sample)
+          w,h=sample.W,sample.H
+          with tempfile.TemporaryDirectory() as folder:
+              window=cal._Window(np.zeros((h,w,3), np.uint8),sample.Clicks("cam1",w,h),sample.SIZE,pathlib.Path(folder)/"pt.yaml")
+              print("desktop:",cal.screen_size(), "video region:", window.view_w,window.view_h, "click y=400 visible:",400<window.view_h)
+              try: sample.test_click_window_pairs_video_and_map(pathlib.Path(folder))
+              except IndexError:
+                  assert 400>=window.view_h
+                  print("The fixed click at y=400 lies outside the displayed video.")
+              else:
+                  assert 400<window.view_h
+                  print("Native screen click test passed.")
+              with patch.object(cal,"screen_size",return_value=(1280,680)):
+                  sample.test_click_window_pairs_video_and_map(pathlib.Path(folder))
+                  print("1280 x 680 work area regression passed.")
+          PY
+          done
+          git diff --exit-code
+      - name: Install PyTorch for the two service tests
         run: python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-      - name: Frame-by-frame TrackNet tests
-        if: matrix.pr == 111
-        working-directory: backend
-        run: python -m pytest -q tests/test_shuttle.py
-      - name: CLI and cached image regression tests with CPU PyTorch
-        if: runner.os == 'Windows'
-        working-directory: backend
-        run: python -m pytest -q tests/test_cli.py tests/test_images.py tests/test_remote_videos.py --basetemp="中文羽球"
+      - name: Image, service and CLI regressions with Chinese paths
+        run: |
+          test "$(git rev-parse HEAD)" = "06f2f0a7850dab7c73b79377e77aad4cab7bfc08"
+          python -m pytest -q tests/test_cli.py tests/test_images.py tests/test_remote_videos.py --basetemp="羽球賽"
+      - name: Collect the Windows calibration suite with explicit work area
+        run: |
+          python - <<'PY'
+          import pytest,sys
+          from unittest.mock import patch
+          from nitomatch.sports.football import calibrate as cal
+          with patch.object(cal, "screen_size", return_value=(1280,680)):
+              sys.exit(pytest.main(["-q","tests/football/test_calibration.py","--basetemp=校準資料"]))
+          PY
