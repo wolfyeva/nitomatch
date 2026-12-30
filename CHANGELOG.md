@@ -589,9 +589,6 @@ Notable changes, newest first. The format follows
   rallies with no point fall from 129 to 64, for 135 points found instead of 153. Warm-up is not told
   apart: its balls do go over the net.
 
-- **Shuttle tracking with short TrackNet windows.** A step longer than the model's window could leave
-  the rest of the video without a track. The step is now limited to the window length.
-
 - **Badminton: only the people playing are followed.** A player who walked out past a spectator could
   leave their name on them for the rest of the match: it now goes back to the player as soon as they
   are in the lines again, and what the spectator did meanwhile is forgotten. A player lost for
